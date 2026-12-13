@@ -1,0 +1,378 @@
+
+{
+  "name": "Lead Generation Workflow - Public Template",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 32],
+      "id": "4bd251dd-8632-4989-a1e8-5cae75639b25",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "ebad5a97-a433-44fe-9652-a5f58d601a40",
+              "name": "city",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "f593cf6b-2f97-4b83-acbd-4dfb13860e91",
+              "name": "industry",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "2b470bd7-5c37-42da-8e26-f2c242753ac3",
+              "name": "leads_per_pdf",
+              "value": 10,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [224, 32],
+      "id": "c59522f0-5d55-4929-b2b1-0be597110b35",
+      "name": "Edit Fields"
+    },
+    {
+      "parameters": {
+        "jsCode": "const settings = $('Edit Fields').first().json;\n\nconst industry = String(settings.industry || '').trim().toLowerCase();\nconst city = String(settings.city || '').trim();\n\nif (!industry || !city) {\n  throw new Error('Industry and city must be filled in Edit Fields.');\n}\n\nconst industryQueries = [\n  { keywords: ['real estate', 'property'], queries: ['real estate developers', 'property developers', 'construction companies', 'real estate builders'] },\n  { keywords: ['restaurant', 'food', 'cafe'], queries: ['restaurants', 'cafes', 'family restaurants', 'fast food restaurants'] },\n  { keywords: ['healthcare', 'hospital', 'medical'], queries: ['hospitals', 'clinics', 'diagnostic centres', 'specialist medical centres'] },\n  { keywords: ['education', 'school', 'college'], queries: ['schools', 'colleges', 'coaching institutes', 'educational institutions'] },\n  { keywords: ['automotive', 'automobile', 'car'], queries: ['car dealerships', 'automobile repair shops', 'car service centres', 'automobile showrooms'] },\n  { keywords: ['hotel', 'hospitality'], queries: ['hotels', 'resorts', 'business hotels', 'boutique hotels'] },\n  { keywords: ['beauty', 'salon', 'spa'], queries: ['beauty salons', 'hair salons', 'spas', 'beauty clinics'] },\n  { keywords: ['fitness', 'gym'], queries: ['gyms', 'fitness centres', 'personal training studios', 'yoga studios'] },\n  { keywords: ['information technology', 'software', 'IT'], queries: ['software companies', 'IT companies', 'web development companies', 'technology service providers'] },\n  { keywords: ['construction', 'builder'], queries: ['construction companies', 'building contractors', 'civil engineering companies', 'infrastructure developers'] }\n];\n\nconst matched = industryQueries.find(group =>\n  group.keywords.some(keyword => industry.includes(keyword.toLowerCase()))\n);\n\nconst queries = matched ? matched.queries : [\n  industry,\n  `${industry} companies`,\n  `${industry} service providers`,\n  `${industry} businesses`\n];\n\nreturn [{ json: { searchStringsArray: queries, locationQuery: city } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [448, 32],
+      "id": "a8bfae37-9f23-46af-9d87-18044e4d02ea",
+      "name": "Generate Industry Queries"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/compass~crawler-google-places/run-sync-get-dataset-items?maxTotalChargeUsd=0.50&maxItems=30&timeout=120",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ searchStringsArray: $('Generate Industry Queries').first().json.searchStringsArray, locationQuery: $('Generate Industry Queries').first().json.locationQuery, maxCrawledPlacesPerSearch: 15, language: 'en', scrapePlaceDetailPage: false, scrapeContacts: false, maximumLeadsEnrichmentRecords: 0, maxCompetitorsToAnalyze: 0 }) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [672, 32],
+      "id": "c209d60c-c393-4a3a-b80b-d1ce8fb6fcf4",
+      "name": "Apify Google Map Scraper"
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.all();\nconst seen = new Set();\nconst leads = [];\n\nconst targetCity = String($('Edit Fields').first().json.city || '').trim().toLowerCase();\n\nfunction normalizeCity(value) {\n  return String(value || '').trim().toLowerCase().replace(/,.*$/, '').replace(/\\s+/g, ' ');\n}\n\nfor (const item of input) {\n  const data = item.json;\n  let records = [];\n\n  if (Array.isArray(data)) records = data;\n  else if (Array.isArray(data.data)) records = data.data;\n  else if (Array.isArray(data.items)) records = data.items;\n  else if (Array.isArray(data.results)) records = data.results;\n  else records = [data];\n\n  for (const lead of records) {\n    if (!lead || typeof lead !== 'object') continue;\n\n    const city = normalizeCity(lead.city || lead.addressCity || lead.addressDetails?.city || lead.cityName);\n    const country = String(lead.countryCode || lead.country_code || lead.addressDetails?.countryCode || lead.country || '').trim();\n    const placeId = String(lead.placeId || lead.place_id || lead.cid || '').trim();\n\n    if (!placeId || seen.has(placeId)) continue;\n    if (city !== normalizeCity(targetCity)) continue;\n    if (lead.permanentlyClosed === true || lead.temporarilyClosed === true) continue;\n\n    seen.add(placeId);\n\n    const phone = lead.phone || null;\n    const website = lead.website && lead.website !== 'undefined' ? lead.website : null;\n\n    leads.push({\n      json: {\n        company_name: lead.title || lead.name || 'Unknown',\n        category: lead.categoryName || lead.category || '',\n        address: lead.address || '',\n        neighborhood: lead.neighborhood || '',\n        city: lead.city || targetCity,\n        state: lead.state || '',\n        postal_code: lead.postalCode || '',\n        country,\n        phone,\n        website,\n        email: lead.email || null,\n        rating: lead.totalScore ?? lead.rating ?? null,\n        reviews_count: lead.reviewsCount ?? 0,\n        place_id: placeId,\n        google_maps_url: lead.url || lead.googleMapsUrl || '',\n        contact_status: phone && website ? 'Phone and website available' : phone ? 'Phone available; website missing' : website ? 'Website available; phone missing' : 'Phone and website missing'\n      }\n    });\n  }\n}\n\nreturn leads;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [896, 32],
+      "id": "61b5c732-3f5c-4ed9-b6c0-c5a0d287d675",
+      "name": "Clean & Filter Lead"
+    },
+    {
+      "parameters": {
+        "operation": "rowNotExists",
+        "dataTableId": {
+          "__rl": true,
+          "value": "SELECT_YOUR_DATA_TABLE_AFTER_IMPORT",
+          "mode": "list"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "place_id",
+              "keyValue": "={{ $json.place_id }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [1120, 32],
+      "id": "6a6955a0-8611-4c37-8f25-5eb7043b547a",
+      "name": "If row does not exist"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "47e13709-f547-405f-a184-003fbb7651ff",
+              "leftValue": "={{ $json.phone }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [1328, 32],
+      "id": "30dc8320-7200-40b3-9c72-a4993f68120f",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "value": "SELECT_YOUR_DATA_TABLE_AFTER_IMPORT",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "place_id": "={{ $json.place_id }}",
+            "company_name": "={{ $json.company_name }}",
+            "phone": "={{ $json.phone }}",
+            "email": "={{ $json.email || '' }}",
+            "website": "={{ $json.website }}",
+            "address": "={{ $json.address }}",
+            "city": "={{ $json.city }}",
+            "industry": "={{ $('Edit Fields').first().json.industry }}",
+            "date_discovered": "={{ $now.toISO() }}",
+            "pdf_status": "Pending"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {"id":"place_id","displayName":"place_id","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"company_name","displayName":"company_name","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"phone","displayName":"phone","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"email","displayName":"email","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"website","displayName":"website","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"address","displayName":"address","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"city","displayName":"city","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"industry","displayName":"industry","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"date_discovered","displayName":"date_discovered","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"pdf_status","displayName":"pdf_status","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false}
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [1584, 32],
+      "id": "7ba4721e-6417-420c-85e4-c3fd6d74fe14",
+      "name": "Insert row"
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "SELECT_YOUR_DATA_TABLE_AFTER_IMPORT",
+          "mode": "list"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {"keyName":"pdf_status","keyValue":"Pending"},
+            {"keyName":"city","keyValue":"={{ $('Edit Fields').first().json.city }}"},
+            {"keyName":"industry","keyValue":"={{ $('Edit Fields').first().json.industry }}"}
+          ]
+        },
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [1808, 32],
+      "id": "0a9f87ea-b8a1-4b03-b274-699d2e061718",
+      "name": "Get Pending Leads",
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nconst settings = $('Edit Fields').first().json;\nconst batchSize = Number(settings.leads_per_pdf);\n\nif (!Number.isInteger(batchSize) || batchSize <= 0) {\n  throw new Error('leads_per_pdf must be a positive whole number.');\n}\n\nconst completeCount = Math.floor(items.length / batchSize) * batchSize;\nreturn items.slice(0, completeCount);"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2032, 32],
+      "id": "3ac2cd5c-9ca6-4749-8e2c-28e8582bfc0f",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "batchSize": "={{ Number($('Edit Fields').first().json.leads_per_pdf) }}",
+        "options": {
+          "reset": false
+        }
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [2224, 32],
+      "id": "31c97a5f-8614-44dd-a599-144300ec8ad5",
+      "name": "Loop Over Items"
+    },
+    {
+      "parameters": {
+        "jsCode": "const allLeads = $input.all().map(item => item.json).filter(lead => lead.phone || lead.email);\n\nconst uniqueLeads = new Map();\nfor (const lead of allLeads) {\n  if (lead.place_id && !uniqueLeads.has(lead.place_id)) {\n    uniqueLeads.set(lead.place_id, lead);\n  }\n}\n\nconst leads = [...uniqueLeads.values()];\nconst settings = $('Edit Fields').first().json;\nconst city = String(settings.city || '').trim();\nconst industry = String(settings.industry || '').trim();\n\nif (!city || !industry) {\n  throw new Error('City and industry must be filled in Edit Fields.');\n}\n\nfunction esc(value) {\n  return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\\\"/g, '&quot;').replace(/'/g, '&#39;');\n}\n\nfunction safeUrl(value) {\n  if (!value) return '';\n  let url = String(value).trim();\n  if (!/^https?:\\/\\//i.test(url)) url = 'https://' + url;\n  try {\n    const parsed = new URL(url);\n    if (!['http:', 'https:'].includes(parsed.protocol)) return '';\n    return parsed.href;\n  } catch {\n    return '';\n  }\n}\n\nconst rows = leads.map((lead, index) => {\n  const leadId = `LG${String(index).padStart(3, '0')}`;\n  const company = esc(lead.company_name || 'N/A');\n  const location = esc(lead.city || city);\n  const contact = [lead.phone, lead.email].filter(Boolean).map(esc).join('<br>');\n  const website = safeUrl(lead.website);\n  const websiteCell = website ? `<a href=\\\"${esc(website)}\\\">${esc(lead.website)}</a>` : 'N/A';\n\n  return `<tr><td class=\\\"id\\\">${leadId}</td><td>${company}</td><td>${location}</td><td>${contact || 'N/A'}</td><td>${websiteCell}</td><td class=\\\"deal-status\\\">&nbsp;</td></tr>`;\n}).join('');\n\nconst html = `<!DOCTYPE html><html><head><meta charset=\\\"UTF-8\\\"><style>\n@page { size: A4 landscape; margin: 10mm; }\n* { box-sizing: border-box; }\nbody { font-family: Arial, Helvetica, sans-serif; font-size: 9px; color: #111111; margin: 0; padding: 0; }\ntable { width: 100%; border-collapse: collapse; table-layout: fixed; }\nthead { display: table-header-group; }\ntr { page-break-inside: avoid; }\nth { background-color: #ff9900; color: #000000; font-weight: bold; text-align: left; padding: 7px 6px; border: 1px solid #dddddd; font-size: 9px; }\ntd { padding: 6px; border: 1px solid #dddddd; vertical-align: middle; overflow-wrap: anywhere; line-height: 1.35; }\ntd.id { font-weight: bold; white-space: nowrap; }\ntd.deal-status { height: 30px; }\na { color: #0563c1; text-decoration: underline; }\nth:nth-child(1), td:nth-child(1) { width: 8%; }\nth:nth-child(2), td:nth-child(2) { width: 22%; }\nth:nth-child(3), td:nth-child(3) { width: 16%; }\nth:nth-child(4), td:nth-child(4) { width: 20%; }\nth:nth-child(5), td:nth-child(5) { width: 19%; }\nth:nth-child(6), td:nth-child(6) { width: 15%; }\n</style></head><body><table><thead><tr><th>Lead ID</th><th>Company Name</th><th>Location</th><th>Contact</th><th>Website</th><th>Deal Status</th></tr></thead><tbody>${rows}</tbody></table></body></html>`;\n\nconst buffer = Buffer.from(html, 'utf8');\nconst binary = await this.helpers.prepareBinaryData(buffer, 'index.html', 'text/html');\n\nreturn [{ json: { total_leads: leads.length, city, industry }, binary: { data: binary } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2496, 32],
+      "id": "c88e205e-48d0-4547-bb0e-0ef134e26bec",
+      "name": "Prepare PDF HTML"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://YOUR_GOTENBERG_HOST:3000/forms/chromium/convert/html",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "files",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [2736, 0],
+      "id": "4e34bd77-8f54-4dc3-836e-c57f70224f5d",
+      "name": "Generate PDF"
+    },
+    {
+      "parameters": {
+        "jsCode": "const leads = $('Loop Over Items').all().map(item => item.json);\n\nif (leads.length === 0) return [];\n\nreturn leads.map(lead => ({ json: { place_id: lead.place_id, pdf_status: 'Exported' } }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2944, 0],
+      "id": "9e224a37-8b1e-4f70-81b2-5018223786e6",
+      "name": "Prepare Export Status Update"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "SELECT_YOUR_DATA_TABLE_AFTER_IMPORT",
+          "mode": "list"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "place_id",
+              "keyValue": "={{ $json.place_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "pdf_status": "Exported"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {"id":"place_id","displayName":"place_id","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"company_name","displayName":"company_name","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"phone","displayName":"phone","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"email","displayName":"email","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"website","displayName":"website","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"address","displayName":"address","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"city","displayName":"city","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"industry","displayName":"industry","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"date_discovered","displayName":"date_discovered","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false},
+            {"id":"pdf_status","displayName":"pdf_status","required":false,"defaultMatch":false,"display":true,"type":"string","readOnly":false,"removed":false}
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [3152, 0],
+      "id": "0095aa6f-cd53-4073-a113-df1fc29252e7",
+      "name": "Update row(s)"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking ‘Execute workflow’": {
+      "main": [[{"node":"Edit Fields","type":"main","index":0}]]
+    },
+    "Edit Fields": {
+      "main": [[{"node":"Generate Industry Queries","type":"main","index":0}]]
+    },
+    "Generate Industry Queries": {
+      "main": [[{"node":"Apify Google Map Scraper","type":"main","index":0}]]
+    },
+    "Apify Google Map Scraper": {
+      "main": [[{"node":"Clean & Filter Lead","type":"main","index":0}]]
+    },
+    "Clean & Filter Lead": {
+      "main": [[{"node":"If row does not exist","type":"main","index":0}]]
+    },
+    "If row does not exist": {
+      "main": [[{"node":"If","type":"main","index":0}]]
+    },
+    "If": {
+      "main": [[{"node":"Insert row","type":"main","index":0}]]
+    },
+    "Insert row": {
+      "main": [[{"node":"Get Pending Leads","type":"main","index":0}]]
+    },
+    "Get Pending Leads": {
+      "main": [[{"node":"Code in JavaScript","type":"main","index":0}]]
+    },
+    "Code in JavaScript": {
+      "main": [[{"node":"Loop Over Items","type":"main","index":0}]]
+    },
+    "Loop Over Items": {
+      "main": [
+        [],
+        [{"node":"Prepare PDF HTML","type":"main","index":0}]
+      ]
+    },
+    "Prepare PDF HTML": {
+      "main": [[{"node":"Generate PDF","type":"main","index":0}]]
+    },
+    "Generate PDF": {
+      "main": [[{"node":"Prepare Export Status Update","type":"main","index":0}]]
+    },
+    "Prepare Export Status Update": {
+      "main": [[{"node":"Update row(s)","type":"main","index":0}]]
+    },
+    "Update row(s)": {
+      "main": [[{"node":"Loop Over Items","type":"main","index":0}]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "tags": []
+}
